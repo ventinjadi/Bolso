@@ -1,6 +1,6 @@
 'use strict';
 const $=x=>document.getElementById(x), sb=window.supabase?.createClient('https://xnqhbicvmjzqxzqnatqp.supabase.co','sb_publishable_mVvI7bFqNltSEXdX_qjPGw_zyK8v6Q4',{auth:{storageKey:'bolso-auth-v1'}}), today=()=>{let d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}, uid=()=>crypto.randomUUID(), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), money=x=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format((x||0)/100), cents=x=>Math.round(Number(x)*100), sum=(a,f)=>a.reduce((s,x)=>s+f(x),0), shift=(m,n)=>{let [y,k]=m.split('-').map(Number),d=new Date(y,k-1+n,1);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')}, dateOf=(m,d)=>{let [y,k]=m.split('-').map(Number);return m+'-'+String(Math.min(+d,new Date(y,k,0).getDate())).padStart(2,'0')}, initial=()=>({version:1,banks:[{id:'nubank',name:'Nubank'},{id:'c6',name:'C6 Bank'}],accounts:[],cards:[],tx:[],boxes:[],goals:[],budget:[],rec:[],categories:['Alimentação','Mercado','Transporte','Roupas','Moradia','Saúde','Lazer','Assinaturas','Educação','Beleza e cuidados','Viagens','Presentes','Outros']});
-let state=initial(),user=null,revision=null,tab='home',month=today().slice(0,7),busy=false,filter='',filterBank='',filterCard='',invoiceCard='',search='',searchAll=false;
+let state=initial(),user=null,revision=null,tab='home',month=today().slice(0,7),busy=false,filter='',filterBank='',filterCard='',invoiceCard='',reportProjected=true,search='',searchAll=false;
 const status=(s)=>$('status').textContent=s;
 const get=(k,id)=>state[k].find(x=>x.id===id),name=(k,id)=>get(k,id)?.name||'Não cadastrado',full=(k,id)=>{let a=get(k,id);return a?name('banks',a.bank)+' · '+a.name:'Não cadastrado'}, valid=(s)=>s?.version===1&&Object.keys(initial()).every(k=>k==='version'||Array.isArray(s[k]))&&['banks','accounts','cards','tx','boxes','goals','budget','rec'].every(k=>s[k].every(o=>o&&typeof o.id==='string'&&/^[a-zA-Z0-9_-]+$/.test(o.id)))&&s.categories.every(x=>typeof x==='string')&&s.tx.every(t=>/^\d{4}-\d{2}-\d{2}$/.test(t.date)&&Number.isSafeInteger(t.amount)&&t.amount>0&&(!t.shared||['own','half','renan','mamisHalf','mamis'].includes(t.shared))&&(!['renan','mamis'].includes(t.kind)||/^\d{4}-(0[1-9]|1[0-2])$/.test(t.kind==='renan'?t.renanMonth:t.mamisMonth))&&(!t.firstMonth||/^\d{4}-(0[1-9]|1[0-2])$/.test(t.firstMonth))&&(!t.billMonth||/^\d{4}-(0[1-9]|1[0-2])$/.test(t.billMonth))&&(!t.card||/^[a-zA-Z0-9_-]+$/.test(t.card))&&(!t.installments||Number.isInteger(t.installments)&&t.installments>=1&&t.installments<=120));
 async function load(u){user=u;revision=null;state=initial();$('login').hidden=true;$('app').hidden=true;let {data,error}=await sb.from('bolso_state').select('data,updated_at').eq('user_id',u.id).maybeSingle();if(error){$('login').hidden=false;$('loginmsg').textContent='Erro ao carregar: '+error.message;return}if(data){if(!valid(data.data)){ $('login').hidden=false;$('loginmsg').textContent='Dados incompatíveis. Nenhum dado foi substituído.';return}state=data.data;revision=data.updated_at}$('app').hidden=false;status('✓ Dados carregados da nuvem');render()}
@@ -21,6 +21,10 @@ function balance(a){return a.opening+sum(state.tx.filter(t=>t.date<=today()),t=>
 function boxBalance(b){return b.opening+sum(state.tx.filter(t=>t.box===b.id&&t.date<=today()),t=>t.kind==='deposit'?t.amount:t.kind==='withdraw'?-t.amount:0)}
 function recurring(m){return state.rec.filter(r=>r.start<=m&&(!r.end||r.end>=m)).map(r=>({...r,date:dateOf(m,r.day),done:state.tx.some(t=>t.recKey===r.id+':'+m)}))}
 function spending(m){return [...state.tx.filter(t=>t.kind==='expense'&&t.method!=='credit'&&t.date.slice(0,7)===m).map(t=>({t,amount:t.amount})),...allParts().filter(p=>p.month===m)]}
+function reportForecast(m){return [shift(m,-2),shift(m,-1),m].flatMap(origin=>recurring(origin).filter(r=>!r.done&&r.kind==='expense').map(r=>({t:{...r,desc:r.name},amount:r.amount,origin,month:r.method==='credit'?firstMonth({...r,firstMonth:undefined}):origin,forecast:true}))).filter(p=>p.month===m)}
+function reportSpending(m){return [...spending(m),...(reportProjected?reportForecast(m):[])]}
+function reportSummary(m){let actual=sum(spending(m),p=>p.amount),forecast=reportForecast(m),predicted=sum(forecast,p=>p.amount);return '<div class="grid">'+tile('Despesas lançadas',money(actual))+tile('Recorrências a lançar',money(predicted))+tile('Total previsto',money(actual+predicted))+'</div>'+panel('<label class="inline"><input type="checkbox" '+(reportProjected?'checked':'')+' onchange="reportProjected=this.checked;render()"> Incluir recorrências previstas nos gráficos e categorias</label><p class="note">Previsões não alteram os saldos bancários. No crédito, entram no mês da fatura, e deixam de ser previstas quando a recorrência é registrada.</p>')}
+function reportForecastList(m){let rows=reportForecast(m);return panel(rows.map(p=>entry(p.t.name,'Prevista · '+p.t.date+' · '+(p.t.method==='credit'?full('cards',p.t.card)+' · fatura '+monthLabel(p.month):full('accounts',p.t.account))+(p.t.category?' · '+p.t.category:''),money(p.amount),b('Registrar',"recordRecMonth('"+p.t.id+"','"+p.origin+"')")+edit('rec',p.t.id))).join('')||empty('Nenhuma recorrência a lançar para este mês.'))}
 function renanShare(p){return p.t.shared==='renan'?p.amount:p.t.shared==='half'?Math.floor(p.amount/2):0}
 function renanRows(m){return spending(m).filter(p=>renanShare(p)>0)}
 function renanPayments(m){return state.tx.filter(t=>t.kind==='renan'&&t.renanMonth===m)}
@@ -47,7 +51,7 @@ if(tab==='rec'){h=heading('Previstas para '+month,add('rec','Recorrência'))+pan
 if(tab==='boxes'){h=heading('Suas caixinhas',add('boxes','Caixinha'))+state.boxes.map(x=>panel(entry(full('boxes',x.id),(x.owner==='third'?'Terceiros':'Próprio')+' · '+(x.purpose||''),money(boxBalance(x)),edit('boxes',x.id))+b('Aportar',"editor('tx',null,{kind:'deposit',box:'"+x.id+"'})")+' '+b('Retirar',"editor('tx',null,{kind:'withdraw',box:'"+x.id+"'})"))).join('')}
 if(tab==='budget'){h=heading('Limites de '+month,add('budget','Limite'))+panel(budgetRows(month))+b('Copiar limites do mês anterior','copyBudget()')+'<p class="note">Compras à vista entram na data do lançamento; compras no crédito entram no mês da fatura. Pagamentos de fatura e transferências não são gastos novos.</p>'}
 if(tab==='goals'){h=heading('Metas financeiras',add('goals','Meta'))+state.goals.map(x=>{let v=x.box?boxBalance(get('boxes',x.box)||{id:'',opening:0}):x.saved;return panel(entry(x.name,(x.deadline?'Até '+x.deadline:'Sem prazo')+(x.box?' · '+full('boxes',x.box):''),money(v)+' / '+money(x.target),edit('goals',x.id))+bar(v,x.target)+'<small>'+esc(v>=x.target?'Meta alcançada':'Faltam '+money(x.target-v))+'</small>')}).join('')}
-if(tab==='report'){h=heading('Para onde foi sua renda')+panel('<div id="flow">'+flowChart(month)+'</div>')+heading('Gastos por categoria','<small>vs. '+monthLabel(shift(month,-1))+'</small>')+panel(categoryCompare(month))+heading('Projeção de 12 meses')+panel(Array.from({length:12},(_,i)=>{let m=shift(month,i),v=sum(state.cards,c=>due(c.id,m)),r=sum(recurring(m).filter(r=>!r.done&&r.kind==='expense'),r=>r.amount);return entry(m,'Faturas '+money(v)+' · recorrências '+money(r),money(v+r))}).join(''))+heading('Gastos por banco')+panel(state.banks.map(bank=>entry(bank.name,'Despesas de referência',money(sum(sp.filter(p=>(get('cards',p.t.card)||get('accounts',p.t.account))?.bank===bank.id),p=>p.amount)))).join(''))}
+if(tab==='report'){let rsp=reportSpending(month);h=reportSummary(month)+heading(reportProjected?'Fluxo previsto da renda':'Fluxo da renda lançada')+panel('<div id="flow">'+flowChart(month)+'</div>')+heading(reportProjected?'Gastos por categoria · com previsões':'Gastos por categoria · lançados','<small>vs. '+monthLabel(shift(month,-1))+'</small>')+panel(categoryCompare(month))+heading('Recorrências previstas para o mês')+reportForecastList(month)+heading('Projeção de 12 meses')+panel(Array.from({length:12},(_,i)=>{let m=shift(month,i),v=sum(state.cards,c=>due(c.id,m)),r=sum(reportForecast(m),p=>p.amount);return entry(m,'Faturas pendentes '+money(v)+' · recorrências a lançar '+money(r),money(v+r))}).join(''))+heading('Gastos por banco')+panel(state.banks.map(bank=>entry(bank.name,reportProjected?'Lançadas + previstas':'Despesas lançadas',money(sum(rsp.filter(p=>(get('cards',p.t.card)||get('accounts',p.t.account))?.bank===bank.id),p=>p.amount)))).join(''))}
 if(tab==='invoices'){h=invoiceView(month)}
 if(tab==='renan'){h=renanView(month)}
 if(tab==='mamis'){h=mamisView(month)}
@@ -96,7 +100,8 @@ function invoiceView(m){
 }
 function pay(card,m){editor('tx',null,{kind:'bill',desc:'Pagamento '+full('cards',card),card,billMonth:m,amount:due(card,m)})}
 function removeRec(id){if(busy)return;let r=get('rec',id);if(!r)return;let form=$('editor');$('dt').textContent='Excluir recorrência';$('fields').innerHTML='<p>Excluir <b>'+esc(r.name)+'</b>?</p><p class="note">A regra será removida e deixará de aparecer como cobrança prevista. As despesas e receitas já registradas serão preservadas, inclusive parcelas e faturas.</p>';$('err').textContent='';$('delete').hidden=true;$('save').textContent='Confirmar exclusão';$('save').className='danger';form.onsubmit=async e=>{e.preventDefault();if(busy)return;$('save').disabled=true;try{await modify(st=>{st.rec=st.rec.filter(z=>z.id!==id)});$('dlg').close()}catch(err){$('err').textContent=err.message}finally{$('save').disabled=false}};if(!$('dlg').open)$('dlg').showModal()}
-function recordRec(id){let r=get('rec',id);if(!r||state.tx.some(t=>t.recKey===id+':'+month))return;editor('tx',null,{...r,desc:r.name,date:dateOf(month,r.day),recKey:id+':'+month})}
+function recordRec(id){recordRecMonth(id,month)}
+function recordRecMonth(id,m){let r=get('rec',id);if(!r||state.tx.some(t=>t.recKey===id+':'+m))return;editor('tx',null,{...r,desc:r.name,date:dateOf(m,r.day),recKey:id+':'+m})}
 async function copyBudget(){try{await modify(s=>{for(let b of s.budget.filter(b=>b.month===shift(month,-1)))if(!s.budget.some(x=>x.month===month&&x.category===b.category))s.budget.push({...b,id:uid(),month})})}catch(e){alert(e.message)}}
 async function newCategory(){let c=prompt('Nome da categoria')?.trim();if(c&&!state.categories.includes(c))try{await modify(s=>s.categories.push(c))}catch(e){alert(e.message)}}
 function exportData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));a.download='bolso-backup-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -141,7 +146,7 @@ function exportCSV(all=false){
   a.download='bolso-lancamentos-'+(all?'completo-'+today():month)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 
-function byCategory(m){let r={};for(let p of spending(m)){let c=p.t.category||'Outros';r[c]=(r[c]||0)+p.amount}return r}
+function byCategory(m,rows=spending(m)){let r={};for(let p of rows){let c=p.t.category||'Outros';r[c]=(r[c]||0)+p.amount}return r}
 
 function delta(cur,prev){
   if(!prev&&!cur)return '';
@@ -153,10 +158,10 @@ function delta(cur,prev){
 }
 
 function categoryCompare(m){
-  let cur=byCategory(m),prev=byCategory(shift(m,-1)),total=sum(Object.values(cur),x=>x),ptotal=sum(Object.values(prev),x=>x),
+  let cur=byCategory(m,reportSpending(m)),prev=byCategory(shift(m,-1),reportSpending(shift(m,-1))),actual=byCategory(m),total=sum(Object.values(cur),x=>x),ptotal=sum(Object.values(prev),x=>x),
   cats=[...new Set([...Object.keys(cur),...Object.keys(prev)])].sort((a,b)=>(cur[b]||0)-(cur[a]||0)||(prev[b]||0)-(prev[a]||0));
   if(!cats.length)return empty('Sem gastos neste mês nem no anterior.');
-  let row=(name,c,p,strong)=>'<div class="entry"><div><b>'+esc(name)+'</b><p class="muted">'+delta(c,p)+'</p></div><div class="right"><b>'+money(c)+'</b>'+(strong?'':'<p class="muted">'+pct(c,total)+'</p>')+'</div></div>';
+  let row=(name,c,p,strong)=>'<div class="entry"><div><b>'+esc(name)+'</b><p class="muted">'+delta(c,p)+(reportProjected&&c>(strong?sum(Object.values(actual),x=>x):(actual[name]||0))?' · previstas '+money(c-(strong?sum(Object.values(actual),x=>x):(actual[name]||0))):'')+'</p></div><div class="right"><b>'+money(c)+'</b>'+(strong?'':'<p class="muted">'+pct(c,total)+'</p>')+'</div></div>';
   return row('Total de gastos',total,ptotal,true)+cats.map(c=>row(c,cur[c]||0,prev[c]||0)+bar(cur[c]||0,total)).join('')
 }
 
@@ -176,9 +181,9 @@ function mix(a,b,t){let A=a.match(/\w\w/g).map(x=>parseInt(x,16)),B=b.match(/\w\
 function openCat(c){search=c;searchAll=false;filter='';filterBank='';filterCard='';tab='tx';render();scrollTo(0,0)}
 
 function flowChart(m){
-  let sp=spending(m),income=sum(state.tx.filter(t=>t.kind==='income'&&t.date.slice(0,7)===m),t=>t.amount),expense=sum(sp,p=>p.amount);
+  let sp=reportSpending(m),income=sum(state.tx.filter(t=>t.kind==='income'&&t.date.slice(0,7)===m),t=>t.amount),expense=sum(sp,p=>p.amount);
   if(!income&&!expense)return empty('Sem receitas nem despesas em '+monthLabel(m)+'. Lance suas receitas e despesas para ver o fluxo do mês.');
-  let cats=Object.entries(byCategory(m)).sort((a,b)=>b[1]-a[1]),MAX=7;
+  let cats=Object.entries(byCategory(m,sp)).sort((a,b)=>b[1]-a[1]),MAX=7;
   if(cats.length>MAX){let rest=cats.slice(MAX-1);cats=[...cats.slice(0,MAX-1),['Outras categorias',sum(rest,x=>x[1]),true]]}
   let deficit=Math.max(0,expense-income),saved=Math.max(0,income-expense),base=income+deficit,
   W=Math.max(300,Math.min(900,(($('content')?.clientWidth)||360)-34)),NW=8,G=8,TOP=30,
@@ -186,9 +191,9 @@ function flowChart(m){
   x0=0,x1=Math.round(W*.47),x2=W-NW,
   left=[],mid=[],right=[];
   if(income)left.push({id:'in',label:'Renda',v:income,color:'#8fae8b'});
-  if(deficit)left.push({id:'def',label:'Saiu do saldo',v:deficit,color:'#d4a24c'});
+  if(deficit)left.push({id:'def',label:reportProjected?'Saldo necessário':'Saiu do saldo',v:deficit,color:'#d4a24c'});
   if(expense)mid.push({id:'exp',label:'Despesas',v:expense,color:'#b65c49'});
-  if(saved)mid.push({id:'sav',label:'Sobra do mês',v:saved,color:'#6f8f7c'});
+  if(saved)mid.push({id:'sav',label:reportProjected?'Sobra prevista':'Sobra do mês',v:saved,color:'#6f8f7c'});
   cats.forEach(([c,v,other],i)=>right.push({id:'c'+i,label:c,v,other,color:other?'#c9b8a6':mix('7a3b2e','dcab9c',cats.length>1?i/(cats.length-1):0)}));
   let place=(nodes,minH)=>{let hs=fitHeights(nodes.map(n=>n.v),H,G,minH),y=TOP;nodes.forEach((n,i)=>{n.h=hs[i];n.y=y;n.out=y;n.in=y;y+=n.h+G})};
   place(left,22);place(mid,40);place(right,36);
@@ -222,10 +227,10 @@ function flowChart(m){
   mid.forEach((n,i)=>svg+=label(x1-10,midLabels[i].y,'end',n.label,moneyShort(n.v)+' · '+pct(n.v,base)));
   right.forEach(n=>{let a=n.other?'':' data-cat="'+esc(n.label)+'" onclick="openCat(this.dataset.cat)"';svg+=label(x2-10,n.y+n.h/2-4,'end',cut(n.label,maxName),moneyShort(n.v)+' · '+pct(n.v,expense),a)});
   let scaled=exp&&saved>0,
-  head='<text class="cap" x="0" y="12">Fluxo de '+monthLabel(m)+'</text>'+(scaled?'<text class="cap" x="'+W+'" y="12" text-anchor="end">categorias em escala ampliada</text>':''),
+  head='<text class="cap" x="0" y="12">Fluxo '+(reportProjected?'previsto ':'')+'de '+monthLabel(m)+'</text>'+(scaled?'<text class="cap" x="'+W+'" y="12" text-anchor="end">categorias em escala ampliada</text>':''),
   totalH=TOP+H+8,
-  note=saved?'Você gastou <b>'+pct(expense,income)+'</b> da renda e sobraram <b>'+money(saved)+'</b> em '+monthLabel(m)+'.':deficit?'As despesas passaram a renda em <b>'+money(deficit)+'</b> em '+monthLabel(m)+'; essa diferença saiu do saldo.':'Despesas e renda empataram em '+monthLabel(m)+'.';
-  return '<svg class="flow" viewBox="0 0 '+W+' '+totalH+'" width="'+W+'" height="'+totalH+'" role="img" aria-label="Fluxo da renda de '+monthLabel(m)+'">'+head+paths+svg+'</svg><p class="flownote">'+note+'</p><p class="note">Toque numa categoria para ver os lançamentos. Compras no crédito contam no mês da fatura; pagamentos de fatura, transferências e aportes em caixinha não entram como despesa.</p>'
+  note=reportProjected?'Projeção com despesas lançadas e recorrências a lançar: <b>'+money(expense)+'</b>. Renda registrada: <b>'+money(income)+'</b>. '+(deficit?'Saldo adicional necessário: <b>'+money(deficit)+'</b>.':'Sobra prevista: <b>'+money(saved)+'</b>.'):saved?'Você gastou <b>'+pct(expense,income)+'</b> da renda e sobraram <b>'+money(saved)+'</b> em '+monthLabel(m)+'.':deficit?'As despesas passaram a renda em <b>'+money(deficit)+'</b> em '+monthLabel(m)+'; essa diferença saiu do saldo.':'Despesas e renda empataram em '+monthLabel(m)+'.';
+  return '<svg class="flow" viewBox="0 0 '+W+' '+totalH+'" width="'+W+'" height="'+totalH+'" role="img" aria-label="Fluxo da renda de '+monthLabel(m)+'">'+head+paths+svg+'</svg><p class="flownote">'+note+'</p><p class="note">Toque numa categoria para ver os lançamentos registrados; as previsões estão na lista de recorrências do relatório. Compras no crédito contam no mês da fatura; pagamentos de fatura, transferências e aportes em caixinha não entram como despesa.</p>'
 }
 
 let resizeTimer;addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(user&&tab==='report'&&$('flow'))$('flow').innerHTML=flowChart(month)},150)});
