@@ -67,7 +67,7 @@ if(tab==='rec'){h=heading('Previstas para '+month,add('rec','Recorrência'))+pan
 if(tab==='boxes'){h=heading('Suas caixinhas',add('boxes','Caixinha'))+state.boxes.map(x=>panel(entry(full('boxes',x.id),(x.owner==='third'?'Terceiros':'Próprio')+' · '+(x.purpose||''),money(boxBalance(x)),edit('boxes',x.id))+b('Aportar',"editor('tx',null,{kind:'deposit',box:'"+x.id+"'})")+' '+b('Retirar',"editor('tx',null,{kind:'withdraw',box:'"+x.id+"'})"))).join('')}
 if(tab==='budget'){h=heading('Limites de '+month,add('budget','Limite'))+panel(budgetRows(month))+b('Copiar limites do mês anterior','copyBudget()')+'<p class="note">Compras à vista entram na data do lançamento; compras no crédito entram no mês da fatura. Pagamentos de fatura e transferências não são gastos novos.</p>'}
 if(tab==='goals'){h=heading('Metas financeiras',add('goals','Meta'))+state.goals.map(x=>{let v=x.box?boxBalance(get('boxes',x.box)||{id:'',opening:0}):x.saved;return panel(entry(x.name,(x.deadline?'Até '+x.deadline:'Sem prazo')+(x.box?' · '+full('boxes',x.box):''),money(v)+' / '+money(x.target),edit('goals',x.id))+bar(v,x.target)+'<small>'+esc(v>=x.target?'Meta alcançada':'Faltam '+money(x.target-v))+'</small>')}).join('')}
-if(tab==='report'){let rsp=reportSpending(month);h=reportSummary(month)+heading(reportProjected?'Fluxo previsto da renda':'Fluxo da renda lançada')+panel('<div id="flow">'+flowChart(month)+'</div>')+heading(reportProjected?'Gastos por categoria · com previsões':'Gastos por categoria · lançados','<small>vs. '+monthLabel(shift(month,-1))+'</small>')+panel(categoryCompare(month))+heading('Receitas recorrentes previstas')+reportForecastList(month,'income')+heading('Despesas recorrentes previstas')+reportForecastList(month)+heading('Projeção de 12 meses')+panel(Array.from({length:12},(_,i)=>{let m=shift(month,i),v=sum(state.cards,c=>due(c.id,m)),r=sum(reportForecast(m),p=>p.amount);return entry(m,'Faturas pendentes '+money(v)+' · recorrências a lançar '+money(r),money(v+r))}).join(''))+heading('Gastos por banco')+panel(state.banks.map(bank=>entry(bank.name,reportProjected?'Lançadas + previstas':'Despesas lançadas',money(sum(rsp.filter(p=>(get('cards',p.t.card)||get('accounts',p.t.account))?.bank===bank.id),p=>p.amount)))).join(''))}
+if(tab==='report'){let rsp=reportSpending(month);h=reportSummary(month)+heading(reportProjected?'Fluxo previsto da renda':'Fluxo da renda lançada')+panel('<div id="flow">'+flowChart(month)+'</div>')+heading('Caminho do dinheiro de Renan')+renanReportFlow(month)+heading(reportProjected?'Gastos por categoria · com previsões':'Gastos por categoria · lançados','<small>vs. '+monthLabel(shift(month,-1))+'</small>')+panel(categoryCompare(month))+heading('Receitas recorrentes previstas')+reportForecastList(month,'income')+heading('Despesas recorrentes previstas')+reportForecastList(month)+heading('Projeção de 12 meses')+panel(Array.from({length:12},(_,i)=>{let m=shift(month,i),v=sum(state.cards,c=>due(c.id,m)),r=sum(reportForecast(m),p=>p.amount);return entry(m,'Faturas pendentes '+money(v)+' · recorrências a lançar '+money(r),money(v+r))}).join(''))+heading('Gastos por banco')+panel(state.banks.map(bank=>entry(bank.name,reportProjected?'Lançadas + previstas':'Despesas lançadas',money(sum(rsp.filter(p=>(get('cards',p.t.card)||get('accounts',p.t.account))?.bank===bank.id),p=>p.amount)))).join(''))}
 if(tab==='invoices'){h=invoiceView(month)}
 if(tab==='renan'){h=renanView(month)}
 if(tab==='mamis'){h=mamisView(month)}
@@ -200,8 +200,40 @@ function incomeSources(m){let g={},add=(k,v)=>{if(v>0)g[k]=(g[k]||0)+v};
   state.tx.filter(t=>t.kind==='income'&&t.date.slice(0,7)===m).forEach(t=>add(t.category||'Receitas',t.amount));
   if(reportProjected)reportIncomeForecast(m).forEach(p=>add(p.t.category||'Receitas',p.amount));
   let list=Object.entries(g).sort((a,b)=>b[1]-a[1]),renan=renanReceivedInMonth(m)+(reportProjected?renanExpected(m):0);
-  if(renan>0)list.push(['Reembolso de Renan',renan,'#c9a86a']);
+  if(renan>0)return [['Entradas totais',sum(list,source=>source[1])+renan]];
   return list}
+function renanReportFlow(m){
+  const {rows,received}=renanMonth(m);
+  const shares=[...rows,...(reportProjected?renanHousingForecast(m):[])];
+  const deposits=state.tx.filter(t=>t.kind==='renan'&&!t.historical&&t.date.slice(0,7)===m);
+  const owed=sum(shares,renanShare);
+  const pending=reportProjected?renanExpected(m):0;
+  if(!shares.length&&!deposits.length&&!received)return panel(empty('Sem despesas na parte de Renan ou reembolsos neste mês.'));
+  const groups=[
+    ['Aluguel',p=>isHousing(p.t)&&/^aluguel/i.test((p.t.desc||'').trim())],
+    ['Condomínio',p=>isHousing(p.t)&&/^condom/i.test((p.t.desc||'').trim())],
+    ['IPTU',p=>isHousing(p.t)&&/^iptu/i.test((p.t.desc||'').trim())],
+    ['Uber e 99',p=>!isHousing(p.t)&&isRide(p.t)],
+    ['Cartão',p=>!isHousing(p.t)&&!isRide(p.t)&&p.t.method==='credit'],
+    ['Demais despesas',p=>!isHousing(p.t)&&!isRide(p.t)&&p.t.method!=='credit']
+  ];
+  const destinations=groups.map(([label,match])=>{
+    const items=shares.filter(match);
+    if(!items.length)return '';
+    const amount=sum(items,renanShare);
+    return '<details><summary style="cursor:pointer;padding:10px 0">'+esc(label)+' · <strong>'+money(amount)+'</strong></summary>'+
+      items.map(renanExpenseRow).join('')+'</details>'+bar(amount,owed);
+  }).join('');
+  return panel('<div class="grid">'+tile('Entrou na conta neste mês',money(renanReceivedInMonth(m)))+
+    (reportProjected?tile('Ainda a receber para este mês',money(pending)):'')+
+    tile('Parte de Renan nas despesas do mês',money(owed))+'</div>'+
+    (deposits.length?'<details><summary style="cursor:pointer;padding:10px 0">Ver recebimentos e meses de referência</summary>'+
+      deposits.map(t=>entry(t.desc,t.date+' · referente a '+monthLabel(t.renanMonth)+' · '+full('accounts',t.account),money(t.amount))).join('')+'</details>':'')+
+    '<h3>Despesas que o reembolso cobre</h3>'+
+    (destinations||empty('Sem despesas atribuídas a Renan neste mês.'))+
+    '<p class="note">Os valores mostram a parte de Renan em cada despesa. Cada pagamento quita o mês de referência em conjunto, sem vincular o valor recebido a uma compra específica.</p>');
+}
+
 function flowChart(m){
   let sp=reportSpending(m),income=reportIncome(m),expense=sum(sp,p=>p.amount);
   if(!income&&!expense)return empty('Sem receitas nem despesas em '+monthLabel(m)+'. Lance suas receitas e despesas para ver o fluxo do mês.');
@@ -251,7 +283,7 @@ function flowChart(m){
   let scaled=exp&&saved>0,
   head='<text class="cap" x="0" y="12">Fluxo '+(reportProjected?'previsto ':'')+'de '+monthLabel(m)+'</text>'+(scaled?'<text class="cap" x="'+W+'" y="12" text-anchor="end">categorias em escala ampliada</text>':''),
   totalH=TOP+H+8,
-  note=reportProjected?'Projeção com despesas lançadas e recorrências a lançar: <b>'+money(expense)+'</b>. Renda total prevista: <b>'+money(income)+'</b> (lançada '+money(reportIncomeActual(m))+'; prevista a lançar '+money(reportIncomeExpected(m))+'). Reembolso de Renan: <b>'+money(renanReceivedInMonth(m)+renanExpected(m))+'</b> (recebido '+money(renanReceivedInMonth(m))+'; a receber '+money(renanExpected(m))+'). '+(deficit?'Saldo adicional necessário: <b>'+money(deficit)+'</b>.':'Sobra prevista: <b>'+money(saved)+'</b>.'):saved?'Você gastou <b>'+pct(expense,income)+'</b> da renda e sobraram <b>'+money(saved)+'</b> em '+monthLabel(m)+'.':deficit?'As despesas passaram a renda em <b>'+money(deficit)+'</b> em '+monthLabel(m)+'; essa diferença saiu do saldo.':'Despesas e renda empataram em '+monthLabel(m)+'.';
+  note=reportProjected?'Projeção com despesas lançadas e recorrências a lançar: <b>'+money(expense)+'</b>. Renda total prevista: <b>'+money(income)+'</b> ('+money(reportIncomeActual(m)-renanReceivedInMonth(m))+' de outras receitas lançadas; '+money(reportIncomeExpected(m)-renanExpected(m))+' de outras receitas a lançar). Reembolso de Renan: <b>'+money(renanReceivedInMonth(m)+renanExpected(m))+'</b> (recebido '+money(renanReceivedInMonth(m))+'; a receber '+money(renanExpected(m))+'). '+(deficit?'Saldo adicional necessário: <b>'+money(deficit)+'</b>.':'Sobra prevista: <b>'+money(saved)+'</b>.'):saved?'Você gastou <b>'+pct(expense,income)+'</b> da renda e sobraram <b>'+money(saved)+'</b> em '+monthLabel(m)+'.':deficit?'As despesas passaram a renda em <b>'+money(deficit)+'</b> em '+monthLabel(m)+'; essa diferença saiu do saldo.':'Despesas e renda empataram em '+monthLabel(m)+'.';
   return '<svg class="flow" viewBox="0 0 '+W+' '+totalH+'" width="'+W+'" height="'+totalH+'" role="img" aria-label="Fluxo da renda de '+monthLabel(m)+'">'+head+paths+svg+'</svg><p class="flownote">'+note+'</p><p class="note">Toque numa categoria para ver os lançamentos registrados; as previsões estão na lista de recorrências do relatório. Compras no crédito contam no mês da fatura; pagamentos de fatura, transferências e aportes em caixinha não entram como despesa.</p>'
 }
 
